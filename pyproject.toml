@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=70,<81"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hermes-max-local"
+version = "0.1.13"
+description = "Local in-process MAX platform plugin for Hermes"
+requires-python = ">=3.11"
+dependencies = ["httpx>=0.28,<1", "aiohttp>=3.12,<4"]
+
+[tool.setuptools.packages.find]
+include = ["hermes_max*"]

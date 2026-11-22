@@ -1,0 +1,37 @@
+# Profile secrets and runtime state
+.env
+.env.*
+!.env.example
+config.yaml
+auth.json
+credentials.json
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Generated files and environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+node_modules/
+dist/
+build/
+*.egg-info/
+coverage/
+.coverage
+
+# Private local handoffs and backups
+BUTTONS-PLAN.md
+COMMANDS-HANDOFF.md
+*.bak
+*.backup
+*.old
+.DS_Store

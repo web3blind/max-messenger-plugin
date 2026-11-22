@@ -1,0 +1,14 @@
+[Unit]
+Description=MAX webhook TCP forwarder to private TLS listener
+Requires=max-webhook.socket
+After=network.target
+
+[Service]
+ExecStart=/lib/systemd/systemd-socket-proxyd --connections-max=64 127.0.0.1:8089
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

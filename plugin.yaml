@@ -1,0 +1,20 @@
+name: max-platform
+label: MAX
+kind: platform
+version: 0.1.13
+provides_hooks:
+  - pre_gateway_dispatch
+python_dependencies:
+  - httpx>=0.28,<1
+  - aiohttp>=3.12,<4
+description: In-process MAX bot platform with explicit access policy and bounded media.
+requires_env:
+  - name: MAX_BOT_TOKEN
+    description: MAX bot token from the MAX bot cabinet. Never a human ID.
+    prompt: MAX bot token
+    password: true
+optional_env:
+  - name: MAX_WEBHOOK_SECRET
+    description: Secret for explicitly configured webhook transport.
+    prompt: MAX webhook secret
+    password: true

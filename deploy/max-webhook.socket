@@ -1,0 +1,10 @@
+[Unit]
+Description=MAX webhook HTTPS TCP ingress (TLS terminates in plugin)
+
+[Socket]
+ListenStream=0.0.0.0:443
+Backlog=128
+NoDelay=true
+
+[Install]
+WantedBy=sockets.target
