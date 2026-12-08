@@ -3,6 +3,7 @@ import asyncio
 import html
 import logging
 from .client import APIError
+from .project_controls import project_tag
 
 log = logging.getLogger(__name__)
 
@@ -16,7 +17,7 @@ def contents(adapter, chat, *, disabled=False):
         return 'Навигатор проектов отключён.', []
     if adapter.settings.shared_projects_enabled(chat):
         for p in adapter.projects.menu(chat, 'shared', limit=5):
-            lines.append(p.name[:160] + ' ' + p.hashtag)
+            lines.append(p.name[:160] + project_tag(adapter.settings, p, separator=' '))
             commands.append('/project select ' + p.id)
     else:
         lines.append('Личные проекты открываются по /projects; их имена здесь не публикуются.')

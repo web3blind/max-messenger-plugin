@@ -2,7 +2,7 @@
 import shlex
 import json
 from html import escape
-from .project_controls import panel
+from .project_controls import panel, project_tag
 from .client import APIError
 
 
@@ -63,10 +63,10 @@ async def command(adapter, event):
             else:
                 p = store.create(chat, scope, ' '.join(args[1:]))
                 select(p.id)
-                text = f'Проект создан: {p.name}\nID: {p.id}\n{p.hashtag}'
+                text = f'Проект создан: {p.name}\nID: {p.id}' + project_tag(settings, p, switch=True, separator='\n')
         elif action == 'select':
             p = select(args[1])
-            text = 'Выбран проект: ' + p.name + '\n' + p.hashtag
+            text = 'Выбран проект: ' + p.name + project_tag(settings, p, switch=True, separator='\n')
         elif action in {'rename', 'cwd', 'context', 'skills'}:
             field = 'name' if action == 'rename' else action
             value = args[2:] if action == 'skills' else ' '.join(args[2:])
@@ -87,7 +87,7 @@ async def command(adapter, event):
             target_project(p.id)
             offset = int(args[2]) if len(args) > 2 else 0
             rows = store.messages(chat, scope, p.id, offset=offset, limit=11)
-            text = f'Сообщения: {p.name}\nЧат: {chat}\n{p.hashtag}\nИндекс с момента включения; не полный архив.\n'
+            text = f'Сообщения: {p.name}\nЧат: {chat}' + project_tag(settings, p, separator='\n') + '\nИндекс с момента включения; не полный архив.\n'
             entries = []
             for row in rows[:10]:
                 excerpt = await message_excerpt(adapter, chat, row)

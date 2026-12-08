@@ -51,6 +51,8 @@ class Settings:
     shared_project_chats: frozenset[str] = field(default_factory=frozenset)
     project_navigator_chats: frozenset[str] = field(default_factory=frozenset)
 
+    project_tag_mode: str = 'messages'
+
     def project_scope(self, chat_id: str, actor: str) -> str:
         # Storage namespace only; never a native sender or authorization principal.
         return 'shared' if self.shared_projects_enabled(chat_id) else actor
@@ -67,9 +69,12 @@ class Settings:
         extra = platform_config.extra
         if not isinstance(extra, dict):
             raise ValueError('MAX extra must be a mapping')
-        known = {'transport', 'allowed_users', 'allowed_chats', 'require_mention', 'free_response_chats', 'project_chats', 'shared_project_chats', 'project_navigator_chats', 'comment_watch_chats', 'comment_chats', 'allow_channels', 'audio_as_voice', 'ca_file', 'webhook_port', 'webhook_path', 'webhook_public_url', 'webhook_tls_cert', 'webhook_tls_key'}
+        known = {'transport', 'allowed_users', 'allowed_chats', 'require_mention', 'free_response_chats', 'project_chats', 'shared_project_chats', 'project_navigator_chats', 'project_tag_mode', 'comment_watch_chats', 'comment_chats', 'allow_channels', 'audio_as_voice', 'ca_file', 'webhook_port', 'webhook_path', 'webhook_public_url', 'webhook_tls_cert', 'webhook_tls_key'}
         if set(extra) - known - _CORE_EXTRA_KEYS:
             raise ValueError('Unknown MAX extra settings; consult docs/CONFIGURATION.md')
+        tag_mode = extra.get('project_tag_mode', 'messages')
+        if not isinstance(tag_mode, str) or tag_mode not in ('off', 'messages', 'switch'):
+            raise ValueError('project_tag_mode must be off, messages or switch')
         _boolean(extra, 'audio_as_voice', True)
         port = extra.get('webhook_port', 8089)
         if type(port) is not int or not 0 <= port <= 65535:
@@ -109,7 +114,7 @@ class Settings:
                    _ids(extra, 'free_response_chats'),
                    _ids(extra, 'project_chats') if 'project_chats' in extra else None,
                    _ids(extra, 'comment_watch_chats'), comments, _ids(extra, 'shared_project_chats'),
-                   _ids(extra, 'project_navigator_chats'))
+                   _ids(extra, 'project_navigator_chats'), tag_mode)
 
     def permits(self, user_id: object, chat_id: object, chat_type: str, *, grants=None, policy=None) -> bool:
         """Adapter gate in addition to core authorization, before media/LLM work."""

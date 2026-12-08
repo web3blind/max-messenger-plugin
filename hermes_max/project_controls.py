@@ -3,6 +3,14 @@
 PAGE_SIZE = 5
 
 
+def project_tag(settings, project, *, switch=False, separator='\n\n'):
+    """Generate presentation only; never remove literal response text."""
+    if project is not None and (settings.project_tag_mode == 'messages'
+            or switch and settings.project_tag_mode == 'switch'):
+        return separator + project.hashtag
+    return ''
+
+
 def tagged_html(adapter, chat, mid, content):
     """Keep direction provenance on direct native control edits too."""
     project = adapter.projects.delivered(chat, mid) if adapter.projects else None
@@ -10,7 +18,7 @@ def tagged_html(adapter, chat, mid, content):
         if not adapter.settings.projects_enabled(chat):
             raise ValueError('Projects disabled')
         adapter._delivery_project(chat, project.thread_id, reply_to=mid)
-        content += '\n\n' + project.hashtag
+        content += project_tag(adapter.settings, project)
     if len(content) > 4000:
         raise ValueError('Tagged control edit exceeds MAX limit')
     return content

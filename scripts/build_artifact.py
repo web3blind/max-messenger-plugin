@@ -6,7 +6,7 @@ import io
 import tarfile
 
 ROOT=Path(__file__).resolve().parents[1]
-OUTPUT=ROOT/'dist'/'max-platform-0.1.14.tar.gz'
+OUTPUT=ROOT/'dist'/'max-platform-0.1.15.tar.gz'
 
 def build():
     sources=[]

@@ -686,7 +686,8 @@ class MaxAdapter(BasePlatformAdapter):
             if isinstance(meta.get('thread_id'), str) and meta['thread_id'].startswith('max-project-'):
                 project = self._delivery_project(target, meta['thread_id'], reply_to=reply_to)
                 from .clipboard import response_copy_note
-                reserve = len('\n\n' + project.hashtag + response_copy_note(project, content))
+                from .project_controls import project_tag
+                reserve = len(project_tag(self.settings, project) + response_copy_note(project, content))
                 chunks = chunk_text(content, format=meta.get('format', 'markdown'), limit=4000-reserve)
             if on_text_delivered is not None and not callable(on_text_delivered):
                 raise ValueError('Invalid text receipt callback')
@@ -825,7 +826,8 @@ class MaxAdapter(BasePlatformAdapter):
             anchor = self.projects.message(base, reply_to) if delivery_project and delivery_project.owner_id == 'shared' else None
             validate_attachments(attachments)
             from .clipboard import response_copy_note, response_keyboards
-            suffix = ('\n\n' + delivery_project.hashtag if delivery_project else '') + response_copy_note(delivery_project, content)
+            from .project_controls import project_tag
+            suffix = project_tag(self.settings, delivery_project) + response_copy_note(delivery_project, content)
             chunks=chunk_text(content,format=(metadata or {}).get('format','markdown'), limit=4000-len(suffix)) or ([''] if attachments else [])
             if not chunks:return SendResult(False,error='Empty MAX message')
             from .clipboard import code_keyboards
@@ -891,7 +893,8 @@ class MaxAdapter(BasePlatformAdapter):
                     raise ValueError('Projects disabled')
                 project = self._delivery_project(chat_id, project.thread_id, reply_to=message_id)
                 from .clipboard import response_copy_note
-                suffix = '\n\n' + project.hashtag + response_copy_note(project, content)
+                from .project_controls import project_tag
+                suffix = project_tag(self.settings, project) + response_copy_note(project, content)
         except ValueError:
             return SendResult(False, error='Direction edit denied', retryable=False)
         chunks=chunk_text(content,format='markdown',limit=4000-len(suffix))
