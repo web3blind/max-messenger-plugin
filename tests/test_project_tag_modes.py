@@ -31,6 +31,40 @@ class TagModes(unittest.IsolatedAsyncioTestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 Settings.from_platform(PlatformConfig(extra={'project_tag_mode': bad}))
 
+    def test_strict_chat_override_config_and_global_fallback(self):
+        import yaml
+        extra = yaml.safe_load('project_tag_modes:\n  "-9": switch\n  "-10": "off"\n')
+        cfg = Settings.from_platform(PlatformConfig(extra=extra))
+        self.assertEqual(cfg.tag_mode_for('chat:-9'), 'switch')
+        self.assertEqual(cfg.tag_mode_for('chat:-10'), 'off')
+        self.assertEqual(cfg.tag_mode_for('chat:-11'), 'messages')
+        extra['project_tag_modes']['-9'] = 'off'
+        self.assertEqual(cfg.tag_mode_for('chat:-9'), 'switch')
+        for bad in (None, [], '-9', {'chat:-9': 'switch'}, {'-09': 'switch'},
+                    {-9: 'switch'}, {True: 'messages'}, {'-9': False},
+                    {'-9': None}, {'-9': 'SWITCH'}, {'-9': ' switch'}, {'-9': []}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                Settings.from_platform(PlatformConfig(extra={'project_tag_modes': bad}))
+
+    async def test_chat_override_controls_send_edit_card_and_switch_without_changing_other_chats(self):
+        for mode in ('off', 'switch', 'messages'):
+            p = self.setup_project('messages', copy=True)
+            self.a.settings = replace(self.a.settings, project_tag_modes={'-9': mode})
+            original = '  Literal #maxdir999 日本語\n'
+            result = await self.a.send('chat:-9', original, metadata={'thread_id': p.thread_id})
+            self.assertTrue(result.success)
+            self.assertEqual(p.hashtag in self.sent[-1][3]['text'], mode == 'messages')
+            self.assertIn(original, [b.get('payload') for b in self.buttons(self.sent[-1][3])])
+            self.assertTrue((await self.a.edit_message('chat:-9', result.message_id, original)).success)
+            self.assertEqual(p.hashtag in self.sent[-1][3]['text'], mode == 'messages')
+            self.assertEqual(p.hashtag in tagged_html(self.a, 'chat:-9', result.message_id, 'Card'), mode == 'messages')
+            await self.a.process_update(test_adapter.AdapterTests.update(self, '/project select ' + p.id, 'chat', 7))
+            self.assertEqual(p.hashtag in self.sent[-1][3]['text'], mode != 'off')
+            other = self.a.projects.create('chat:-10', '7', 'Other')
+            from hermes_max.project_controls import project_tag
+            self.assertEqual(project_tag(self.a.settings, other), '\n\n' + other.hashtag)
+            self.assertEqual(self.a.settings.project_tag_mode, 'messages')
+
     async def test_send_split_edit_copy_and_literal_preservation(self):
         for mode in ('off', 'switch', 'messages'):
             with self.subTest(mode=mode):
@@ -123,4 +157,5 @@ class TagModes(unittest.IsolatedAsyncioTestCase):
                 await self.a.process_update(update)
                 posts = [c[3]['text'] for c in self.sent[start:] if c[0] == 'POST']
                 self.assertTrue(posts)
-                self.assertEqual('#maxdir' in posts[0], tagged, (mode, command, posts))
+                generated = any(row.hashtag in posts[0] for row in self.a.projects.menu('chat:-9', 'shared', limit=10))
+                self.assertEqual(generated, tagged, (mode, command, posts))

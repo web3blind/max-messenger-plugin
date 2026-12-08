@@ -5,8 +5,9 @@ PAGE_SIZE = 5
 
 def project_tag(settings, project, *, switch=False, separator='\n\n'):
     """Generate presentation only; never remove literal response text."""
-    if project is not None and (settings.project_tag_mode == 'messages'
-            or switch and settings.project_tag_mode == 'switch'):
+    mode = settings.tag_mode_for(project.chat_id) if project is not None else 'off'
+    if project is not None and (mode == 'messages'
+            or switch and mode == 'switch'):
         return separator + project.hashtag
     return ''
 

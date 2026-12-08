@@ -24,6 +24,6 @@ For known project edits the original explicit keyboard rows are persisted with t
 
 Files installed, registered handlers reloaded, a new live MAX adapter activated, and a real human click are separate gates. Do not restart the gateway; profile-wide handler reload needs separate permission.
 
-## Глобальный режим меток (0.1.15)
+## Режим меток (0.1.16)
 
-`platforms.max.extra.project_tag_mode` поддерживает `messages` (по умолчанию), `"off"` и `switch`. Настройка не меняет копируемый текст или привязку сообщений к проектам. Полные правила и применение к работающему адаптеру — в [CONFIGURATION.md](CONFIGURATION.md).
+`platforms.max.extra.project_tag_mode` поддерживает `messages` (по умолчанию), `"off"` и `switch`. Необязательный `project_tag_modes` переопределяет режим только заданных чатов. Новые проекты получают сохранённые читаемые метки; прежние метки не меняются. Настройки не меняют копируемый текст или привязку сообщений к проектам. Полные правила и применение к работающему адаптеру — в [CONFIGURATION.md](CONFIGURATION.md).

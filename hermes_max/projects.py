@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from dataclasses import dataclass
+import re
+import unicodedata
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 _APPLICATION_ID = 0x4D585052
@@ -25,10 +27,11 @@ class Project:
     context: str
     pinned: bool = False
     copy_response: bool = False
+    hashtag_slug: str = ''
 
     @property
     def hashtag(self) -> str:
-        return '#maxdir' + self.id
+        return '#' + self.hashtag_slug if self.hashtag_slug else '#maxdir' + self.id
 
     @property
     def thread_id(self) -> str:
@@ -45,6 +48,16 @@ def _skills(values) -> tuple[str, ...]:
     if isinstance(values, (str, bytes)):
         raise ValueError('Skills must be a sequence')
     return tuple(dict.fromkeys(_text(v, 'skill') for v in values))
+
+
+def _tag_slug(name: str) -> str:
+    # Local plain-text policy, not a promise of MAX hashtag recognition/search.
+    normalized = unicodedata.normalize('NFKC', name).casefold()
+    slug = ''.join(c if c.isalpha() or c.isdecimal() else '_' for c in normalized)
+    slug = re.sub('_+', '_', slug).strip('_') or 'направление'
+    if not slug[0].isalpha():
+        slug = 'направление_' + slug
+    return slug[:64].rstrip('_')
 
 
 class ProjectStore:
@@ -69,6 +82,9 @@ class ProjectStore:
                 columns = {r[1] for r in self._db.execute('PRAGMA table_info(projects)')}
                 if 'copy_response' not in columns:
                     self._db.execute('ALTER TABLE projects ADD COLUMN copy_response INTEGER NOT NULL DEFAULT 0')
+                if 'hashtag_slug' not in columns:
+                    self._db.execute("ALTER TABLE projects ADD COLUMN hashtag_slug TEXT NOT NULL DEFAULT ''")
+                self._db.execute("CREATE UNIQUE INDEX IF NOT EXISTS project_hashtag_slug ON projects(chat_id,hashtag_slug) WHERE hashtag_slug != ''")
                 self._db.execute('CREATE TABLE IF NOT EXISTS delivery_controls (chat_id TEXT, message_id TEXT, attachments TEXT NOT NULL, PRIMARY KEY(chat_id,message_id))')
                 self._db.execute('CREATE TABLE IF NOT EXISTS deliveries (chat_id TEXT, owner_id TEXT, message_id TEXT, project_id TEXT NOT NULL, PRIMARY KEY(chat_id,owner_id,message_id))')
                 self._db.execute('CREATE TABLE IF NOT EXISTS selections (chat_id TEXT, owner_id TEXT, project_id TEXT NOT NULL, PRIMARY KEY(chat_id,owner_id))')
@@ -93,16 +109,27 @@ class ProjectStore:
     @staticmethod
     def _project(row) -> Project:
         return Project(row['id'], row['chat_id'], row['owner_id'], row['name'],
-                       row['cwd'], tuple(json.loads(row['skills'])), row['context'], bool(row['pinned']), bool(row['copy_response']))
+                       row['cwd'], tuple(json.loads(row['skills'])), row['context'], bool(row['pinned']), bool(row['copy_response']), row['hashtag_slug'])
 
     def create(self, chat_id: str, owner_id: str, name: str, *, cwd: str = '', skills=(), context: str = '') -> Project:
         project = Project(uuid.uuid4().hex, _text(chat_id, 'chat'), _text(owner_id, 'owner'),
                           _text(name, 'name'), _text(cwd, 'cwd', empty=True), _skills(skills),
                           _text(context, 'context', empty=True))
         with self._db:
-            self._db.execute('INSERT INTO projects (id,chat_id,owner_id,name,cwd,skills,context,pinned) VALUES (?,?,?,?,?,?,?,?)',
+            # Allocate across all scopes in the chat under the same writer lock.
+            self._db.execute('BEGIN IMMEDIATE')
+            base = _tag_slug(project.name)
+            used = {r['hashtag_slug'] or 'maxdir' + r['id'] for r in self._db.execute(
+                'SELECT id,hashtag_slug FROM projects WHERE chat_id=?', (chat_id,))}
+            slug, number = base, 1
+            while slug in used:
+                number += 1
+                suffix = '_' + str(number)
+                slug = base[:64 - len(suffix)].rstrip('_') + suffix
+            project = replace(project, hashtag_slug=slug)
+            self._db.execute('INSERT INTO projects (id,chat_id,owner_id,name,cwd,skills,context,pinned,hashtag_slug) VALUES (?,?,?,?,?,?,?,?,?)',
                              (project.id, project.chat_id, project.owner_id, project.name,
-                              project.cwd, json.dumps(project.skills), project.context, 0))
+                              project.cwd, json.dumps(project.skills), project.context, 0, project.hashtag_slug))
             self._touch(project.id)
         return project
 

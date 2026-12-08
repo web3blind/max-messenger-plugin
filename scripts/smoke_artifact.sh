@@ -2,7 +2,7 @@
 # Unpack and verify only in this task's disposable scratch home.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ARCHIVE="$(realpath "${1:-$ROOT/dist/max-platform-0.1.15.tar.gz}")"
+ARCHIVE="$(realpath "${1:-$ROOT/dist/max-platform-0.1.16.tar.gz}")"
 SCRATCH="${MAX_TEST_SCRATCH:-${TMPDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/hermes}/max-platform-tests}"
 mkdir -p "$SCRATCH"
 RUN="$(mktemp -d "$SCRATCH/artifact-smoke.XXXXXXXX")"

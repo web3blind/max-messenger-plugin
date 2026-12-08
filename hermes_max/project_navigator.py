@@ -16,9 +16,10 @@ def contents(adapter, chat, *, disabled=False):
     if disabled:
         return 'Навигатор проектов отключён.', []
     if adapter.settings.shared_projects_enabled(chat):
-        for p in adapter.projects.menu(chat, 'shared', limit=5):
+        for p in adapter.projects.menu(chat, 'shared', limit=6):
             lines.append(p.name[:160] + project_tag(adapter.settings, p, separator=' '))
             commands.append('/project select ' + p.id)
+        lines.append('/projects — остальные направления, если их больше шести.')
     else:
         lines.append('Личные проекты открываются по /projects; их имена здесь не публикуются.')
     keyboard = {'type': 'inline_keyboard', 'payload': {'buttons': [

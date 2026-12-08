@@ -138,6 +138,34 @@ class SharedDirections(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(unchanged.copy_response)
         self.assertFalse(unchanged.pinned)
 
+    async def test_six_categories_reachable_with_readable_text_tags_and_independent_choices(self):
+        from hermes_max.project_navigator import contents
+        await self.setup_shared()
+        names = ('Переводы', 'Поиск и места', 'Еда и покупки', 'Автомобили', 'Расходы', 'Быт и техника')
+        # Categories are data, never runtime constants.
+        rows = [self.a.projects.rename('chat:-9', 'shared', p.id, name)
+                for p, name in zip((self.p, self.q), names[:2])]
+        rows += [self.a.projects.create('chat:-9', 'shared', name) for name in names[2:]]
+        self.a.settings = replace(self.a.settings, project_tag_modes={'-9': 'messages'})
+        text, attachments = contents(self.a, 'chat:-9')
+        buttons = [b for a in attachments for row in a['payload']['buttons'] for b in row]
+        self.assertEqual(len(buttons), 9)
+        self.assertLessEqual(len(text), 4000)
+        self.assertTrue(all(b['type'] == 'message' and set(b) == {'type', 'text'} for b in buttons))
+        self.assertFalse(any(p.hashtag in b['text'] for p in rows for b in buttons))
+        for p in rows:
+            self.assertIn(p.name + ' ' + p.hashtag, text)
+            button = next(b for b in buttons if b['text'] == '/project select ' + p.id)
+            await self.a.process_update(self.update(button['text'], actor=8, mid='select-' + p.id))
+            await self.a.process_update(self.update(actor=8, mid='after-' + p.id))
+            self.assertEqual(self.events[-1].source.thread_id, p.thread_id)
+            self.assertEqual(self.events[-1].source.user_id, '8')
+            await self.a.process_update(self.update(actor=7, mid='other-' + p.id))
+            self.assertEqual(self.events[-1].source.thread_id, self.p.thread_id)
+            self.assertEqual(self.events[-1].channel_prompt, 'Common context')
+        self.assertEqual(self.a.projects.selected_shared('chat:-9', '8').id, rows[-1].id)
+        self.assertEqual(self.a.projects.selected_shared('chat:-9', '7').id, self.p.id)
+
     def test_strict_shared_and_navigator_configuration(self):
         for key in ('shared_project_chats', 'project_navigator_chats'):
             for value in ('-9', [True], ['chat:-9'], ['-09']):
