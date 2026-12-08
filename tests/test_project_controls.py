@@ -104,7 +104,7 @@ class ProjectPanel(unittest.IsolatedAsyncioTestCase):
         self.a.settings = replace(self.a.settings, project_chats=frozenset({'-9'}))
         await self.a.process_update(self.update('/projects'))
         self.assertIn('Пока нет проектов', self.sent[-1][3]['text'])
-        self.assertEqual(self.buttons(), [{'type': 'message', 'text': '/new'}, {'type': 'message', 'text': '/help'}])
+        self.assertEqual(self.buttons(), [{'type': 'message', 'text': '/project create'}, {'type': 'message', 'text': '/new'}, {'type': 'message', 'text': '/help'}])
         self.assertIn('/project create Название', self.sent[-1][3]['text'])
         projects = [self.a.projects.create('chat:-9', '7', 'P'+str(i)) for i in range(7)]
         self.a.projects.select('chat:-9', '7', projects[0].id)

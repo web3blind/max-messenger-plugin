@@ -4,6 +4,35 @@ import re
 from .formatting import _MARKDOWN, markdown_to_html
 
 
+def response_copy_note(project, content):
+    if project and project.copy_response and (len(content) > 1024 or '\x00' in content):
+        return '\nКнопка полного ответа недоступна: лимит MAX 1024 символа; текст не обрезан.'
+    return ''
+
+
+def response_keyboards(content, chunks, explicit, *, format='markdown'):
+    """Merge real controls, code copies and the exact pre-tag response, losslessly."""
+    generated = code_keyboards(content, chunks, format=format)
+    results = []
+    for i, code in enumerate(generated):
+        attachments = [dict(a) for a in explicit] if i == 0 else []
+        rows = []
+        remaining = []
+        for a in attachments:
+            if a.get('type') == 'inline_keyboard':
+                rows.extend(a['payload']['buttons'])
+            else:
+                remaining.append(a)
+        if code:
+            rows.extend(code['payload']['buttons'])
+        if i == len(chunks) - 1 and content and len(content) <= 1024 and '\x00' not in content:
+            rows.append([{'type': 'clipboard', 'text': 'Копировать ответ', 'payload': content}])
+        if rows:
+            remaining.append({'type': 'inline_keyboard', 'payload': {'buttons': rows}})
+        results.append(remaining)
+    return results
+
+
 class _VisibleCode(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)

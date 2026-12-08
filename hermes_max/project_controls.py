@@ -3,9 +3,23 @@
 PAGE_SIZE = 5
 
 
-def panel(store, chat, actor, *, offset=0):
+def tagged_html(adapter, chat, mid, content):
+    """Keep direction provenance on direct native control edits too."""
+    project = adapter.projects.delivered(chat, mid) if adapter.projects else None
+    if project is not None:
+        if not adapter.settings.projects_enabled(chat):
+            raise ValueError('Projects disabled')
+        adapter._delivery_project(chat, project.thread_id, reply_to=mid)
+        content += '\n\n' + project.hashtag
+    if len(content) > 4000:
+        raise ValueError('Tagged control edit exceeds MAX limit')
+    return content
+
+
+
+def panel(store, chat, actor, *, offset=0, selected=None, shared=False):
     rows = store.menu(chat, actor, limit=PAGE_SIZE + 1, offset=offset)
-    selected = store.selected(chat, actor)
+    selected = selected if shared else store.selected(chat, actor)
     lines = ['Проекты', 'Выбран: ' + (selected.name[:160] if selected else 'нет')]
     commands = []
     for project in rows[:PAGE_SIZE]:
@@ -25,9 +39,11 @@ def panel(store, chat, actor, *, offset=0):
         'cwd — только метаданные: /project cwd ID /путь',
         '/new — новая сессия в выбранном проекте (если он есть).',
         '/help — справка по командам Hermes.',
-        'Кнопка отправляет показанную команду от нажавшего; проекты доступны только их владельцу в этом чате.',
+        'Кнопка отправляет команду от нажавшего. ' + ('Направления и контекст общие; выбор у каждого свой.' if shared else 'Проекты доступны только их владельцу в этом чате.'),
+        '/project messages ID — известные сообщения направления.',
+        '/project copy-response ID on|off — кнопка чистого текста ответа (до 1024 символов).',
     ])
-    commands.extend(['/new', '/help'])
+    commands.extend(['/project create', '/new', '/help'])
     keyboard = {'type': 'inline_keyboard', 'payload': {'buttons': [
         [{'type': 'message', 'text': command}] for command in commands]}}
     return '\n'.join(lines), [keyboard]

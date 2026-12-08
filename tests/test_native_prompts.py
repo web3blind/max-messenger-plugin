@@ -57,7 +57,8 @@ class NativePrompts(unittest.IsolatedAsyncioTestCase):
     def keyboard(self):
         edit = [c for c in self.calls if c[0] == 'PUT' and c[1] == '/messages'
                 and c[3].get('attachments')][-1]
-        return edit[2]['message_id'], [b for row in edit[3]['attachments'][0]['payload']['buttons'] for b in row]
+        return edit[2]['message_id'], [b for row in edit[3]['attachments'][0]['payload']['buttons']
+                                      for b in row if b['type'] == 'callback']
 
     async def click(self, button, mid, actor=71):
         await self.max.process_update({'update_type': 'message_callback',

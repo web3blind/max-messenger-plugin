@@ -21,7 +21,7 @@ from .interactive import InteractionRejected
 
 
 _FIELDS = ('platform', 'user_id', 'chat_id', 'chat_type', 'thread_id', 'scope_id',
-           'profile', 'is_bot', 'profile_route_rejected')
+           'profile', 'is_bot', 'profile_route_rejected', 'shared_session')
 
 
 def fingerprint(source):
@@ -83,10 +83,14 @@ class NativePrompts:
                     or origin.dispatcher is not a.interactions
                     or origin.profile != getattr(a, '_owner_profile', None)):
                 continue
+            if a.projects is not None:
+                a.projects.controls(origin.source.chat_id, card['message'], [])
             try:
+                from .project_controls import tagged_html
+                text = tagged_html(a, origin.source.chat_id, card['message'], escape(str(notice)))
                 await origin.client.request('PUT', '/messages', params={'message_id': card['message']},
-                    json={'text': escape(str(notice)), 'format': 'html', 'attachments': []})
-            except (APIError, OSError):
+                    json={'text': text, 'format': 'html', 'attachments': []})
+            except (APIError, OSError, ValueError):
                 # Capability invalidation is local and already committed; never
                 # retry a notice as another question when its edit is uncertain.
                 continue
@@ -101,10 +105,14 @@ class NativePrompts:
                 or origin.dispatcher is not a.interactions
                 or origin.profile != getattr(a, '_owner_profile', None)):
             return
+        if a.projects is not None:
+            a.projects.controls(origin.source.chat_id, card['message'], [])
         try:
+            from .project_controls import tagged_html
+            text = tagged_html(a, origin.source.chat_id, card['message'], escape(notice))
             await origin.client.request('PUT', '/messages', params={'message_id': card['message']},
-                json={'text': escape(notice), 'format': 'html', 'attachments': []})
-        except (APIError, OSError):
+                json={'text': text, 'format': 'html', 'attachments': []})
+        except (APIError, OSError, ValueError):
             # The decision is already settled; do not re-open it or replay the ask.
             return
 
@@ -210,7 +218,7 @@ class NativePrompts:
                 actor_id=owner[0].source.user_id, session_key=prompt.session_key,
                 buttons=[dict(label=label, namespace=namespace, action=action)
                          for label, action, _ in prompt.actions], metadata=prompt.metadata, ttl=3600,
-                on_text_delivered=lambda receipt: self.arm(card, receipt))
+                on_text_delivered=lambda receipt: self.arm(card, receipt), reply_to=owner[0].message)
         except BaseException:
             card['unregister']()
             self.cards.pop(namespace, None)
@@ -239,13 +247,38 @@ class NativePrompts:
         keys = [dict(type='callback', text=b['label'], payload=origin.dispatcher.issue(
             namespace, b['action'], binding, ttl=3600)) for b in buttons]
         keyboard = {'type': 'inline_keyboard', 'payload': {'buttons': [keys[i:i+2] for i in range(0, len(keys), 2)]}}
+        store = self.adapter.projects
+        project = store.delivered(origin.source.chat_id, card['message']) if store else None
+        lease = origin.dispatcher.registration(namespace)
+        if project:
+            store.controls(origin.source.chat_id, card['message'], [])
         try:
+            attachments = [keyboard]
+            if project:
+                result = await origin.client.request('GET', '/messages/' + card['message'])
+                message = result.get('message', result)
+                if (str(message.get('recipient', {}).get('chat_id')) != origin.source.chat_id.removeprefix('chat:')
+                        or (message.get('body') or {}).get('mid') != card['message']):
+                    raise ValueError('Prompt readback mismatch')
+                for item in (message.get('body') or {}).get('attachments', []):
+                    if item.get('type') == 'inline_keyboard':
+                        for row in item.get('payload', {}).get('buttons', []):
+                            copies = [b for b in row if b.get('type') == 'clipboard']
+                            if copies:
+                                keyboard['payload']['buttons'].append(copies)
+            if origin.dispatcher.registration(namespace) is not lease:
+                raise ValueError('Prompt retired during redraw')
             ack = await origin.client.request('PUT', '/messages', params={'message_id': card['message']},
-                                              json={'attachments': [keyboard]})
+                                              json={'attachments': attachments})
             if ack.get('success') is False:
                 raise APIError(code='edit.refused')
+            if origin.dispatcher.registration(namespace) is not lease:
+                raise ValueError('Prompt retired during redraw')
+            if project:
+                explicit = {'type': 'inline_keyboard', 'payload': {'buttons': [keys[i:i+2] for i in range(0, len(keys), 2)]}}
+                store.controls(origin.source.chat_id, card['message'], [explicit])
             card['ready'] = True
-        except (APIError, TimeoutError, OSError):
+        except (APIError, TimeoutError, OSError, ValueError):
             card['unregister']()
             self.await_text(card['entry'])
 
@@ -311,7 +344,7 @@ class NativePrompts:
         try:
             result = await self.adapter.send_card(chat, text, actor_id=owner[0].source.user_id,
                 session_key=session, buttons=buttons(), metadata=metadata, ttl=3600,
-                on_text_delivered=lambda receipt: self.arm(card, receipt))
+                on_text_delivered=lambda receipt: self.arm(card, receipt), reply_to=owner[0].message)
         except BaseException:
             card['unregister']()
             self.cards.pop(namespace, None)

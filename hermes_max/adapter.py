@@ -195,6 +195,8 @@ class MaxAdapter(BasePlatformAdapter):
                 logger.warning('MAX native command registration unavailable')
             self._state()
             self.load_connect_grants()
+            from .project_navigator import reconcile_all
+            await reconcile_all(self)
             from .ingress import Queue
             self.queue = Queue(self.state_dir/'ingress.sqlite3', control_scope=str(self.state_dir.resolve()))
             self._wire_plugin_handlers(self.client)
@@ -371,7 +373,13 @@ class MaxAdapter(BasePlatformAdapter):
     def _route_project(self, target, actor, *, reply_to=None):
         if self.projects is None or not self.settings.projects_enabled(target):
             return None
-        return self.projects.route(target, actor, reply_to=reply_to)
+        scope = self.settings.project_scope(target, actor)
+        if scope == 'shared':
+            record = self.projects.message(target, reply_to)
+            if record and record['scope'] == scope:
+                return self.projects.get(target, scope, record['project_id'])
+            return self.projects.selected_shared(target, actor)
+        return self.projects.route(target, scope, reply_to=reply_to)
 
     async def process_update(self, update):
         from .connect_ingress import sanitize_update, verify_control
@@ -420,6 +428,8 @@ class MaxAdapter(BasePlatformAdapter):
             return True
         chat_type=recipient.get('chat_type')
         target='chat:'+chat
+        if self.settings.shared_projects_enabled(target) and chat_type != 'chat':
+            return True
         link, linked, linked_sender = self._linked(message)
         reply_mid=linked.get('mid') if link.get('type')=='reply' else None
         # Existing routing is cheap and local; ACL sees the exact native core thread.
@@ -431,10 +441,13 @@ class MaxAdapter(BasePlatformAdapter):
         if not isinstance(text,str):
             return True
         self._state()
-        project=self._route_project(target,actor,reply_to=reply_mid)
+        route_mid = body.get('mid') if kind == 'message_edited' else reply_mid
+        if text.strip() and text.split(maxsplit=1)[0].lower() == '/new':
+            route_mid = None
+        project=self._route_project(target,actor,reply_to=route_mid)
         if project and not self._authorized(actor,chat,chat_type,thread_id=project.thread_id):
             return True
-        context=(self.projects.context_for(target,actor,project.id if project else None)
+        context=(self.projects.context_for(target,self.settings.project_scope(target, actor),project.id if project else None)
                  if self.settings.projects_enabled(target) else {'skills': (), 'context': '', 'cwd': ''})
         from gateway.platforms.base import resolve_channel_skills
         chat_skills = resolve_channel_skills(self.config.extra, chat) or []
@@ -442,6 +455,8 @@ class MaxAdapter(BasePlatformAdapter):
         source=self.build_source(chat_id=target,chat_type={'dialog':'dm','chat':'group','channel':'channel'}[chat_type],
             user_id=actor,user_name=sender.get('name') or sender.get('first_name'),thread_id=project.thread_id if project else None,
             message_id=body.get('mid'),is_bot=False)
+        if self.settings.shared_projects_enabled(target) and chat_type == 'chat':
+            source.shared_session = True
         event=MessageEvent(text=text,source=source,user_id=actor,user_name=source.user_name,
             message_id=body.get('mid'),raw_message=update,reply_to_message_id=reply_mid,
             auto_skill=skills or None,channel_prompt=context['context'] or None,
@@ -463,7 +478,12 @@ class MaxAdapter(BasePlatformAdapter):
             r=await self.send(target,f'Ваш MAX ID: user:{actor}\nID этого чата: {target}',reply_to=event.message_id)
             return r.success
         if event.get_command() in {'project','projects'}:
+            if self.settings.shared_projects_enabled(target) and chat_type != 'chat':
+                return True
             return await self._project_command(event)
+        if project and project.owner_id == 'shared' and event.message_id and chat_type == 'chat':
+            self.projects.record_message(target, project.owner_id, project.id, event.message_id, actor, chat_type, 'in')
+            self.projects.record_delivery(target, project.owner_id, event.message_id, project.id)
         if context['cwd']:
             # Metadata is advisory only; current host has no public per-event cwd seam.
             event.metadata['max_project_cwd']=context['cwd']
@@ -609,6 +629,8 @@ class MaxAdapter(BasePlatformAdapter):
         project=self._route_project(target,actor,reply_to=mid)
         if project and not self._authorized(actor,chat,recipient.get('chat_type'),thread_id=project.thread_id):return await denied()
         source=self.build_source(target,user_id=actor,chat_type={'dialog':'dm','chat':'group','channel':'channel'}[recipient['chat_type']],thread_id=project.thread_id if project else None,is_bot=False)
+        if self.settings.shared_projects_enabled(target) and recipient['chat_type'] == 'chat':
+            source.shared_session = True
         self._canonicalize(source)
         notice=None
         try:
@@ -631,7 +653,7 @@ class MaxAdapter(BasePlatformAdapter):
         return await self._native_prompts.clarify(
             chat_id, question, choices, clarify_id, session_key, metadata)
 
-    async def send_card(self,chat_id,content,*,actor_id,session_key,buttons,metadata=None,ttl=300,on_text_delivered=None):
+    async def send_card(self,chat_id,content,*,actor_id,session_key,buttons,metadata=None,ttl=300,on_text_delivered=None,reply_to=None):
         """Extension card with explicit immutable initiator (never last-sender state).
 
         buttons is a list of label/namespace/action/data mappings. Core prompts
@@ -661,6 +683,11 @@ class MaxAdapter(BasePlatformAdapter):
                 if not all(isinstance(button.get(k),str) and button[k].strip() for k in ('label','namespace','action')):
                     raise ValueError('Invalid button')
                 if len(button['label'])>128 or not isinstance(button.get('data',{}),dict):raise ValueError('Invalid button')
+            if isinstance(meta.get('thread_id'), str) and meta['thread_id'].startswith('max-project-'):
+                project = self._delivery_project(target, meta['thread_id'], reply_to=reply_to)
+                from .clipboard import response_copy_note
+                reserve = len('\n\n' + project.hashtag + response_copy_note(project, content))
+                chunks = chunk_text(content, format=meta.get('format', 'markdown'), limit=4000-reserve)
             if on_text_delivered is not None and not callable(on_text_delivered):
                 raise ValueError('Invalid text receipt callback')
             dispatcher=self.interactions
@@ -676,7 +703,7 @@ class MaxAdapter(BasePlatformAdapter):
                 raise ValueError('Card registration replaced')
         def partial():
             return SendResult(False,message_id=result.message_id,error='MAX card text delivered; keyboard unavailable',raw_response={'partial_overflow':True,'max_terminal':True,'card_text_delivered':True},retryable=False)
-        result=await self.send(target,content,metadata=meta)
+        result=await self.send(target,content,reply_to=reply_to,metadata=meta)
         if not result.success:return result
         issued=[]
         try:
@@ -698,9 +725,29 @@ class MaxAdapter(BasePlatformAdapter):
                 issued.append(token)
                 keys.append({'type':'callback','text':button['label'],'payload':token})
             keyboard={'type':'inline_keyboard','payload':{'buttons':[keys[i:i+2] for i in range(0,len(keys),2)]}}
-            ack=await self.client.request('PUT','/messages',params={'message_id':result.message_id},json={'text':chunks[-1],'format':'html','attachments':[keyboard]})
+            from .project_controls import tagged_html
+            from .clipboard import response_copy_note, response_keyboards, code_keyboards
+            project = self.projects.delivered(target, result.message_id) if self.projects else None
+            wire_text = tagged_html(self, target, result.message_id, chunks[-1]) + response_copy_note(project, content)
+            # The callback lives on the final delivered chunk. Generate against
+            # the full chunk plan so code copies stay on their original chunk.
+            if project and project.copy_response:
+                generated = response_keyboards(content, chunks, [], format=meta.get('format', 'markdown'))[-1]
+            else:
+                code = code_keyboards(content, chunks, format=meta.get('format', 'markdown'))[-1]
+                generated = [code] if code else []
+            rows = list(keyboard['payload']['buttons'])
+            for attachment in generated:
+                rows.extend(attachment['payload']['buttons'])
+            combined = [{'type': 'inline_keyboard', 'payload': {'buttons': rows}}]
+            validate_attachments(combined)
+            ack=await self.client.request('PUT','/messages',params={'message_id':result.message_id},json={'text':wire_text,'format':'html','attachments':combined})
             if ack.get('success') is False:raise APIError(code='edit.refused')
             fence()
+            # A fast native callback may settle while PUT is in flight. Its
+            # unregister invalidates fence(), preventing control resurrection.
+            if project is not None:
+                self.projects.controls(target, result.message_id, [keyboard])
             return result
         except (asyncio.CancelledError,TimeoutError):
             dispatcher.revoke(issued)
@@ -713,50 +760,28 @@ class MaxAdapter(BasePlatformAdapter):
             raise
 
     async def _project_command(self,event):
-        chat,actor=event.source.chat_id,event.source.user_id
-        if not self.settings.projects_enabled(chat):
-            return (await self.send(chat, 'Проекты отключены в этом чате.', reply_to=event.message_id)).success
-        try:
-            args=shlex.split(event.get_command_args())
-            action=args[0] if args else 'list'
-            if action=='chat-settings':
-                import json
-                settings=json.loads(args[1])
-                if not isinstance(settings,dict) or set(settings)!={'skills','context','cwd'}:
-                    raise ValueError('Explicit complete chat settings required')
-                self.projects.set_chat_context(chat,actor,**settings)
-                text='Настройки чата обновлены. cwd сохранён как метаданные: текущий Hermes не применяет его к рабочей папке.'
-            elif action=='create':
-                p=self.projects.create(chat,actor,' '.join(args[1:]));self.projects.select(chat,actor,p.id)
-                text=f'Проект создан: {p.name}\nID: {p.id}'
-            elif action=='select':
-                p=self.projects.select(chat,actor,args[1]);text='Выбран проект: '+p.name
-            elif action in {'rename','cwd','context','skills'}:
-                field='name' if action=='rename' else action
-                value=args[2:] if action=='skills' else ' '.join(args[2:])
-                p=self.projects.edit(chat,actor,args[1],**{field:value});text='Проект обновлён: '+p.name
-            elif action in {'pin','unpin'}:
-                p=self.projects.pin(chat,actor,args[1],action=='pin');text='Закрепление обновлено: '+p.name
-            else:
-                offset = int(action) if action.isdecimal() else (int(args[1]) if len(args)>1 else 0)
-                if self.settings.project_chats is not None:
-                    from .project_controls import panel
-                    text, attachments = panel(self.projects, chat, actor, offset=offset)
-                    return (await self._send_payload(chat, text, attachments, reply_to=event.message_id, metadata={'format': 'plain'})).success
-                rows=self.projects.menu(chat,actor,offset=offset)
-                text='Проекты:\n'+'\n'.join(f'{p.name}. ID: {p.id}' for p in rows)+'\n/project create Название\n/project select ID\n/project rename ID Название\n/project cwd ID /путь\n/project skills ID skill1 skill2\n/project context ID Текст\n/project pin ID. /projects 5 — следующая страница.'
-        except (ValueError,KeyError,IndexError):text='Некорректная команда проекта. Используйте /projects.'
-        return (await self.send(chat,text,reply_to=event.message_id)).success
+        from .project_commands import command
+        return await command(self, event)
 
     async def send(self,chat_id,content,reply_to=None,metadata=None):
         return await self._send_payload(chat_id,content,[],reply_to,metadata)
 
-    def _delivery_project(self, target, thread):
+    def _delivery_project(self, target, thread, *, reply_to=None):
         self._state()
         try:
             project = self.projects.delivery_project(target, thread.removeprefix('max-project-'))
         except KeyError:
             raise ValueError('Unknown project in target scope') from None
+        if project.owner_id == 'shared':
+            record = self.projects.message(target, reply_to)
+            if (not self.settings.shared_projects_enabled(target) or record is None
+                    or record['project_id'] != project.id or record['scope'] != 'shared'
+                    or record['kind'] != 'chat'
+                    or not self._authorized(record['actor'], target.removeprefix('chat:'), 'chat', thread_id=thread)):
+                raise ValueError('Shared project requires an authorized immutable message anchor')
+            return project
+        if self.settings.shared_projects_enabled(target):
+            raise ValueError('Personal projects are not published into a shared project namespace')
         if project.owner_id in self.settings.allowed_users:
             return project
         self.sync_connect_grants()
@@ -777,6 +802,8 @@ class MaxAdapter(BasePlatformAdapter):
             if parsed is None:
                 raise ValueError('Invalid MAX target')
             base, explicit_thread = parsed
+            from copy import deepcopy
+            attachments = deepcopy(attachments)
             metadata = dict(metadata or {})
             if explicit_thread and metadata.get('thread_id') and explicit_thread != metadata['thread_id']:
                 raise ValueError('Conflicting MAX thread routes')
@@ -793,18 +820,23 @@ class MaxAdapter(BasePlatformAdapter):
                     raise ValueError('MAX projects disabled in this chat')
                 if not isinstance(thread,str) or not thread.startswith('max-project-') or target.kind != 'chat':
                     raise ValueError('MAX project requires a canonical chat target')
-                delivery_project = self._delivery_project(base, thread)
+                delivery_project = self._delivery_project(base, thread, reply_to=reply_to)
                 metadata['thread_id']=thread
+            anchor = self.projects.message(base, reply_to) if delivery_project and delivery_project.owner_id == 'shared' else None
             validate_attachments(attachments)
-            chunks=chunk_text(content,format=(metadata or {}).get('format','markdown')) or ([''] if attachments else [])
+            from .clipboard import response_copy_note, response_keyboards
+            suffix = ('\n\n' + delivery_project.hashtag if delivery_project else '') + response_copy_note(delivery_project, content)
+            chunks=chunk_text(content,format=(metadata or {}).get('format','markdown'), limit=4000-len(suffix)) or ([''] if attachments else [])
             if not chunks:return SendResult(False,error='Empty MAX message')
             from .clipboard import code_keyboards
             copy_keys = ([None] * len(chunks) if any(a.get('type') == 'inline_keyboard' for a in attachments)
                          else code_keyboards(content, chunks, format=metadata.get('format', 'markdown')))
+            response_attachments = (response_keyboards(content, chunks, attachments, format=metadata.get('format', 'markdown'))
+                                    if delivery_project and delivery_project.copy_response else None)
             for index,text in enumerate(chunks):
-                body: dict={'text':text,'format':'html'}
-                chunk_attachments = list(attachments) if index == 0 else []
-                if copy_keys[index]:chunk_attachments.append(copy_keys[index])
+                body: dict={'text':text + suffix,'format':'html'}
+                chunk_attachments = response_attachments[index] if response_attachments is not None else (list(attachments) if index == 0 else [])
+                if response_attachments is None and copy_keys[index]:chunk_attachments.append(copy_keys[index])
                 if chunk_attachments:
                     validate_attachments(chunk_attachments)
                     body['attachments']=chunk_attachments
@@ -814,6 +846,12 @@ class MaxAdapter(BasePlatformAdapter):
                 if not isinstance(mid,str) or not mid:raise APIError(code='response.missing.mid')
                 ids.append(mid)
                 self._record_delivery(str(target),mid,metadata,project=delivery_project)
+                if delivery_project is not None:
+                    self.projects.controls(base, mid, attachments if index == 0 else [])
+                if anchor is not None:
+                    self.projects.record_message(base, 'shared', delivery_project.id, mid, anchor['actor'], 'chat', 'out')
+                elif delivery_project is not None:
+                    self.projects.record_message(base, delivery_project.owner_id, delivery_project.id, mid, delivery_project.owner_id, 'unknown', 'out')
             return SendResult(True,message_id=ids[-1],continuation_message_ids=tuple(ids[:-1]))
         except (APIError,ValueError,MediaError) as error:
             logger.error('MAX delivery failed (type=%s status=%s code=%s delivered_chunks=%d)',
@@ -844,13 +882,35 @@ class MaxAdapter(BasePlatformAdapter):
             return comment_result
         if any(p.chat_id == target.id for p in self.settings.comment_chats):
             return SendResult(False,error='Unknown MAX comment edit provenance',retryable=False,raw_response={'max_terminal':True})
-        chunks=chunk_text(content,format='markdown')
+        self._state()
+        suffix = ''
+        try:
+            project = self.projects.delivered(chat_id, message_id)
+            if project is not None:
+                if not self.settings.projects_enabled(chat_id):
+                    raise ValueError('Projects disabled')
+                project = self._delivery_project(chat_id, project.thread_id, reply_to=message_id)
+                from .clipboard import response_copy_note
+                suffix = '\n\n' + project.hashtag + response_copy_note(project, content)
+        except ValueError:
+            return SendResult(False, error='Direction edit denied', retryable=False)
+        chunks=chunk_text(content,format='markdown',limit=4000-len(suffix))
         if len(chunks)!=1:return SendResult(False,error='Edit exceeds MAX message size')
         try:
-            ack=await self.client.request('PUT','/messages',params={'message_id':message_id},json={'text':chunks[0],'format':'html'})
+            body = {'text': chunks[0] + suffix, 'format': 'html'}
+            explicit = self.projects.controls(chat_id, message_id)
+            if project and explicit is not None:
+                from .clipboard import response_keyboards, code_keyboards
+                if project.copy_response:
+                    body['attachments'] = response_keyboards(content, chunks, explicit)[0]
+                else:
+                    code = code_keyboards(content, chunks)[0] if not any(a.get('type') == 'inline_keyboard' for a in explicit) else None
+                    body['attachments'] = explicit + ([code] if code else [])
+                validate_attachments(body['attachments'])
+            ack=await self.client.request('PUT','/messages',params={'message_id':message_id},json=body)
             if ack.get('success') is False:raise APIError(code='edit.refused')
             return SendResult(True,message_id=message_id)
-        except APIError:return SendResult(False,error='MAX edit failed',retryable=False)
+        except (APIError, ValueError):return SendResult(False,error='MAX edit failed',retryable=False)
 
     async def delete_message(self,chat_id,message_id):
         target = Target.parse(chat_id)
