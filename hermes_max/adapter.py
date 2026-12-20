@@ -860,7 +860,10 @@ class MaxAdapter(BasePlatformAdapter):
                          type(error).__name__,getattr(error,'status',0),getattr(error,'code','local.validation'),len(ids))
             return SendResult(False,message_id=ids[-1] if ids else None,error='MAX delivery failed; check local status. Do not replay uncertain sends.',raw_response={'delivered_ids':ids, 'partial_overflow':bool(ids), 'max_terminal':True, 'ambiguous':bool(ids) or isinstance(error,APIError) and error.status==0},retryable=False)
 
-    async def _record_delivery_obligation(self,event,session_key,text_content,delivery_adapter,is_ephemeral_response):
+    async def _record_delivery_obligation(
+        self, event, session_key, text_content, delivery_adapter, is_ephemeral_response,
+        routing_metadata=None,
+    ):
         # Current core ledger replays both failed and ambiguous/partial sends and
         # exposes no terminal/quarantine receipt API. Opt out rather than forge a
         # success or allow whole-payload resends. Crash recovery is a host gap.
