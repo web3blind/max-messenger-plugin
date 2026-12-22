@@ -1,5 +1,7 @@
 # Контракт Hermes для MAX
 
+При включённом `compression.progress_notices` в Hermes 1.0.7 MAX показывает одно сообщение при возобновлении после простоя или начале сжатия. Ежеминутные сигналы остаются внутри Hermes. При получении `compacted` адаптер обновляет исходное сообщение. Если MAX отклонил правку, новое сообщение взамен не отправляется. Если идентификатор начала неизвестен, завершение отправляется отдельно. Объединение требует ключа сессии с номером запуска; другие статусы, предупреждения и обычные ответы проходят как раньше.
+
 Актуализация полной локальной реализации: native manifest/register, adapter, transports, media, standalone, проекты и generic callbacks теперь реализованы. Ниже сохранены результаты раннего исследования host contracts; фразы «будущий», «ещё нет» и «только foundation» описывают прежний checkpoint, а не текущий код. Актуальная приёмка — PLAN раздел 10 и docs/PARITY.md. Проверки native loader/validator и настоящих core путей находятся в tests/test_plugin_contract.py, test_native_validation.py, test_adapter_repairs.py, test_lifecycle.py, test_media_handoff.py, test_standalone_media.py.
 
 Host gaps остались точными: per-event cwd не применяется; у privileged native prompt нет обязательного initiator для безопасных кнопок; outbound ledger не поддерживает terminal/quarantine admission, поэтому автоматический replay отключён. Generic callback buttons используют явный actor и не наследуют этот gap. Import/register не подключаются к MAX. Проверка происхождения CA и live fixtures не подменены synthetic тестами.

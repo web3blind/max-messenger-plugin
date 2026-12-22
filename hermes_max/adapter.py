@@ -2,7 +2,9 @@
 from __future__ import annotations
 import asyncio
 import hashlib
+import re
 import shlex
+import weakref
 import threading
 from pathlib import Path
 from gateway.config import Platform
@@ -104,6 +106,8 @@ class MaxAdapter(BasePlatformAdapter):
     def __init__(self, config, *, state_dir=None, client=None, connect_handler=None):
         super().__init__(config, Platform('max'))
         self.settings = Settings.from_platform(config)
+        self._compaction_locks = weakref.WeakValueDictionary()
+        self._compactions = {}
         from gateway.platforms.helpers import compile_mention_patterns
         self._mention_patterns = compile_mention_patterns(
             config.extra.get('mention_patterns'), log_prefix=self.name,
@@ -763,6 +767,46 @@ class MaxAdapter(BasePlatformAdapter):
     async def _project_command(self,event):
         from .project_commands import command
         return await command(self, event)
+
+    async def send_or_update_status(self, chat_id, status_key, content, *, metadata=None):
+        run, _, kind = status_key.rpartition(':')
+        if ':run:' not in run or kind not in ('lifecycle', 'compacted'):
+            return await self.send(chat_id, content, metadata=metadata)
+        try:
+            from agent.conversation_compression import (
+                COMPACTION_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_DONE_STATUS,
+                IDLE_COMPACTION_STATUS_TEMPLATE,
+            )
+            from gateway.run_status_filter import _status_template_to_regex
+        except ImportError:  # Older hosts lack the routine status vocabulary.
+            return await self.send(chat_id, content, metadata=metadata)
+
+        done = kind == 'compacted' and content == COMPACTION_DONE_STATUS
+        if kind == 'lifecycle' and content == COMPACTION_HEARTBEAT_STATUS:
+            # This keeps the host watchdog alive; it is not a new chat event.
+            return None
+        if not done and not (kind == 'lifecycle' and (
+            content == COMPACTION_STATUS or
+            re.fullmatch(_status_template_to_regex(IDLE_COMPACTION_STATUS_TEMPLATE), content)
+        )):
+            return await self.send(chat_id, content, metadata=metadata)
+
+        key = (chat_id, (metadata or {}).get('thread_id'), run)
+        lock = self._compaction_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            if key in self._compactions:
+                if not done:
+                    return None
+                message_id = self._compactions.pop(key)
+                if message_id:
+                    return await self.edit_message(chat_id, message_id, content, finalize=True)
+            result = await self.send(chat_id, content, metadata=metadata)
+            if not done:
+                # Bound abandoned turns and remember uncertain starts too: never replay them.
+                if len(self._compactions) >= 256:
+                    del self._compactions[next(iter(self._compactions))]
+                self._compactions[key] = result.message_id if result.success else None
+            return result
 
     async def send(self,chat_id,content,reply_to=None,metadata=None):
         return await self._send_payload(chat_id,content,[],reply_to,metadata)

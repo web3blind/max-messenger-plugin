@@ -45,6 +45,48 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(events),1)
         self.assertTrue(await self.a.process_update(self.update('not addressed','chat')))
         self.assertEqual(len(events),1)
+    async def test_compaction_status_one_message(self):
+        from agent.conversation_compression import (
+            COMPACTION_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_DONE_STATUS,
+            IDLE_COMPACTION_STATUS_TEMPLATE,
+        )
+        from gateway.run import _prepare_gateway_status_message, _send_or_update_status_coro
+
+        async def status(text, kind='lifecycle', run=1, chat='chat:-9'):
+            with patch('gateway.run._gateway_compression_progress_notices_enabled', return_value=True):
+                prepared = _prepare_gateway_status_message(
+                    self.a.platform, kind, text, 'dm' if chat == 'chat:-9' else 'group')
+            self.assertIsNotNone(prepared)
+            return await _send_or_update_status_coro(
+                self.a, chat, f'session:run:{run}:{kind}', prepared, None)
+
+        idle = IDLE_COMPACTION_STATUS_TEMPLATE.format(idle_seconds=3600, tokens=120000)
+        await asyncio.gather(status(idle), status(COMPACTION_STATUS))
+        for _ in range(8):
+            await status(COMPACTION_HEARTBEAT_STATUS)
+        await status('Provider changed')
+        await status(COMPACTION_STATUS, run=2)
+        await status(COMPACTION_STATUS, chat='chat:-8')
+        await status(COMPACTION_DONE_STATUS, 'compacted')
+        self.assertEqual([r[0] for r in self.sent], ['POST'] * 4 + ['PUT'])
+        self.assertIn('Provider changed', self.sent[1][3]['text'])
+        self.assertEqual(self.sent[-1][2], {'message_id': '1'})
+        self.assertIn('compaction complete', self.sent[-1][3]['text'])
+        with patch.object(self.a.client, 'request', return_value={'success': False}) as request:
+            result = await status(COMPACTION_DONE_STATUS, 'compacted', run=2)
+            self.assertFalse(result.success)
+            request.assert_awaited_once()
+            self.assertEqual(request.await_args.args[0], 'PUT')
+            self.assertEqual(request.await_args.kwargs['params'], {'message_id': '3'})
+        from hermes_max.client import APIError
+        with patch.object(self.a.client, 'request', side_effect=APIError(code='unknown')) as request:
+            self.assertFalse((await status(idle, run=3)).success)
+            await status(COMPACTION_STATUS, run=3)
+            await status(COMPACTION_HEARTBEAT_STATUS, run=3)
+            request.assert_awaited_once()
+        await self.a.send('chat:-9', str(COMPACTION_HEARTBEAT_STATUS))
+        self.assertEqual(self.sent[-1][0], 'POST')
+
     async def test_chunks_and_edits_serialized(self):
         result=await self.a.send('user:7','Ж'*5000)
         self.assertTrue(result.success); self.assertEqual(len(self.sent),2)
